@@ -8,6 +8,7 @@ const PAGE_TITLES = {
   '/analysis':  'Análisis DCF',
   '/events':    'Eventos & Calendario',
   '/portfolio': 'Mi Portfolio',
+  '/insights':  'Insights & Riesgos',
 }
 
 export function Layout() {

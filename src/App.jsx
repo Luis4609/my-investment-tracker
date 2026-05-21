@@ -6,6 +6,7 @@ import WeeklyReport from './pages/WeeklyReport'
 import Analysis from './pages/Analysis'
 import Events from './pages/Events'
 import Portfolio from './pages/Portfolio'
+import Insights from './pages/Insights'
 import { CurrencyProvider } from './context/CurrencyContext'
 
 const queryClient = new QueryClient({
@@ -30,6 +31,7 @@ export default function App() {
               <Route path="/analysis"  element={<Analysis />} />
               <Route path="/events"    element={<Events />} />
               <Route path="/portfolio" element={<Portfolio />} />
+              <Route path="/insights"  element={<Insights />} />
             </Route>
           </Routes>
         </BrowserRouter>

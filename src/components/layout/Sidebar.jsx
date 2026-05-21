@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Wifi,
   WifiOff,
+  Sparkles,
 } from 'lucide-react'
 import { COMPANY_LIST } from '../../data/companies'
+import { useApiStatus } from '../../hooks/useStockData'
 
 const NAV_ITEMS = [
   { path: '/',          icon: LayoutDashboard, label: 'Dashboard',       end: true },
@@ -17,11 +19,13 @@ const NAV_ITEMS = [
   { path: '/analysis',  icon: BarChart3,        label: 'Análisis DCF' },
   { path: '/events',    icon: Calendar,         label: 'Eventos' },
   { path: '/portfolio', icon: Briefcase,        label: 'Portfolio' },
+  { path: '/insights',  icon: Sparkles,         label: 'Insights & Riesgos' },
 ]
 
-const hasApiKey = !!import.meta.env.VITE_FMP_API_KEY
-
 export function Sidebar() {
+  const { data: statusData } = useApiStatus()
+  const hasApiKey = statusData?.hasApiKey ?? false
+
   return (
     <aside className="fixed left-0 top-0 h-screen w-60 bg-slate-900 border-r border-slate-800 flex flex-col z-30">
       {/* Logo */}

@@ -1,0 +1,51 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Configuración del motor de reglas del usuario
+model RulesConfig {
+  id                         Int      @id @default(1)
+  assetConcentrationLimit    Float    @default(20.0)
+  sectorConcentrationLimit   Float    @default(40.0)
+  debtToEquityLimit          Float    @default(1.5)
+  minMarginOfSafetyForBuy    Float    @default(20.0)
+  maxMarginOfSafetyForSell   Float    @default(-20.0)
+  qualityWeightsRoe          Float    @default(25.0)
+  qualityWeightsFcfMargin    Float    @default(25.0)
+  qualityWeightsDebtToEquity Float    @default(25.0)
+  qualityWeightsGrossMargin  Float    @default(25.0)
+  qualityThresholdsRoe       String   @default("[[25, 1.0], [15, 0.8], [10, 0.6], [5, 0.4]]")
+  qualityThresholdsFcf       String   @default("[[20, 1.0], [12, 0.8], [8, 0.6], [4, 0.4]]")
+  qualityThresholdsDebt      String   @default("[[0.4, 1.0], [0.8, 0.8], [1.2, 0.6], [2.0, 0.4]]")
+  qualityThresholdsGross     String   @default("[[60, 1.0], [40, 0.8], [25, 0.6], [15, 0.4]]")
+  updatedAt                  DateTime @updatedAt
+}
+
+// Posiciones actuales en el portafolio
+model Position {
+  id        String   @id @default(uuid())
+  ticker    String   @unique
+  shares    Float
+  avgPrice  Float    // Precio medio de compra
+  broker    String
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Historial de cambios y transacciones realizadas
+model Transaction {
+  id        String   @id @default(uuid())
+  ticker    String
+  type      String   // "BUY", "SELL", "DELETE", "ADJUST"
+  shares    Float    // Cantidad operada/ajustada
+  price     Float    // Precio de la operación
+  date      DateTime @default(now())
+  broker    String
+  notes     String?
+}

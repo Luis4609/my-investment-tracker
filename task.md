@@ -1,0 +1,21 @@
+# Tareas de Implementación: Motor de Reglas Dinámico y Configurable
+
+- [x] Crear el archivo del motor de reglas (`src/utils/rulesEngine.js`)
+  - [x] Definir la configuración por defecto (`DEFAULT_CONFIG`)
+  - [x] Implementar `getRulesConfig()` y `saveRulesConfig()` con persistencia en `localStorage`
+  - [x] Implementar `getCompanyQualityScore()` dinámico y proporcional
+- [x] Modificar `src/utils/dcf.js`
+  - [x] Importar `getRulesConfig`
+  - [x] Actualizar `getRecommendation` para usar los valores de margen de seguridad (Buy/Sell) configurables
+- [x] Modificar `src/pages/Insights.jsx`
+  - [x] Cargar la configuración dinámica desde el motor de reglas
+  - [x] Diseñar el panel superior expandible "Ajustar Reglas de Cartera"
+  - [x] Implementar sliders para límites de activos, sectores y apalancamiento
+  - [x] Implementar sliders para márgenes de compra y venta del DCF
+  - [x] Implementar inputs numéricos para pesos de calidad (ROE, FCF, Deuda, Gross Margin) con normalización/validación
+  - [x] Actualizar las alertas y gráficos de riesgos para consumir los umbrales del estado `config`
+  - [x] Adaptar el radar de oportunidades y el reporte Markdown para que usen la configuración dinámica
+- [x] Modificar `src/pages/Portfolio.jsx`
+  - [x] Eliminar la función duplicada `getCompanyQualityScore`
+  - [x] Importar y consumir la versión unificada de `getCompanyQualityScore` pasando la configuración dinámica
+- [x] Verificar la compilación local (`npm run build`) y realizar pruebas manuales en el navegador

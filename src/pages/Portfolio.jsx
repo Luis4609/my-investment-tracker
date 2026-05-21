@@ -1,27 +1,15 @@
 import { useState, useEffect } from 'react'
-import { Plus, Trash2, Save, TrendingUp, TrendingDown, Briefcase, PieChart as PieIcon } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Plus, Trash2, Save, TrendingUp, TrendingDown, Briefcase, PieChart as PieIcon, History, ChevronDown, ChevronUp } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts'
 import { useQuotes } from '../hooks/useStockData'
 import { COMPANIES, COMPANY_LIST } from '../data/companies'
 import { fmt, changeColor, changeBg } from '../utils/formatters'
 import { calculateAllScenarios } from '../utils/dcf'
 import { useCurrency } from '../context/CurrencyContext'
-
-const STORAGE_KEY = 'investment_positions'
+import { apiService } from '../services/apiService'
 
 const BROKERS = ['Trade Republic', 'Trading 212']
-
-function loadPositions() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-  } catch {
-    return []
-  }
-}
-
-function savePositions(positions) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(positions))
-}
 
 function getSectorColor(sector) {
   const colors = {
@@ -39,62 +27,65 @@ function getSectorColor(sector) {
   return colors[sector] || '#64748b'
 }
 
-function getCompanyQualityScore(ticker, company, quotes) {
-  const metrics = company?.keyMetrics || {}
-  const q = quotes?.[ticker] || {}
-
-  // Usar ratios de la API online con fallback a estáticos de keyMetrics
-  const roe = q.pe ? (q.netMargin * 100) : (metrics.roe ?? 15)
-  const fcfMargin = metrics.fcfMargin ?? 12
-  const debtToEquity = q.debtToEquity ?? metrics.debtToEquity ?? 0.8
-  const grossMargin = q.grossMargin ?? metrics.grossMargin ?? 45
-
-  let score = 0
-
-  // 1. ROE (máx 25)
-  if (roe >= 25) score += 25
-  else if (roe >= 15) score += 20
-  else if (roe >= 10) score += 15
-  else if (roe >= 5) score += 10
-  else score += 5
-
-  // 2. FCF Margin (máx 25)
-  if (fcfMargin >= 20) score += 25
-  else if (fcfMargin >= 12) score += 20
-  else if (fcfMargin >= 8) score += 15
-  else if (fcfMargin >= 4) score += 10
-  else score += 5
-
-  // 3. Debt to Equity (máx 25, menor es mejor)
-  if (debtToEquity <= 0.4) score += 25
-  else if (debtToEquity <= 0.8) score += 20
-  else if (debtToEquity <= 1.2) score += 15
-  else if (debtToEquity <= 2.0) score += 10
-  else score += 5
-
-  // 4. Gross Margin (máx 25)
-  if (grossMargin >= 60) score += 25
-  else if (grossMargin >= 40) score += 20
-  else if (grossMargin >= 25) score += 15
-  else if (grossMargin >= 15) score += 10
-  else score += 5
-
-  return score
-}
-
 export default function Portfolio() {
   const { currency } = useCurrency()
-  const [positions, setPositions] = useState(loadPositions)
-  const customTickers = positions.map((p) => p.ticker)
-  const { data: quotes } = useQuotes(customTickers)
+  const queryClient = useQueryClient()
+
+  // --- React Query Estado del Backend ---
+  const { data: portfolioData, isLoading: isLoadingPortfolio } = useQuery({
+    queryKey: ['portfolio'],
+    queryFn: () => apiService.getPortfolio(),
+  })
+
+  const { data: rulesConfig } = useQuery({
+    queryKey: ['rulesConfig'],
+    queryFn: () => apiService.getRules(),
+  })
+
+  const { data: historyData, isLoading: isLoadingHistory } = useQuery({
+    queryKey: ['portfolioHistory'],
+    queryFn: () => apiService.getTransactionHistory(),
+  })
+
+  const positions = portfolioData?.positions || []
+  const totals = portfolioData?.totals || { costValue: 0, currentValue: 0, totalGain: 0, totalGainPercent: 0 }
+  const activeRules = rulesConfig || {
+    minMarginOfSafetyForBuy: 20,
+    maxMarginOfSafetyForSell: -20,
+    assetConcentrationLimit: 20,
+    sectorConcentrationLimit: 40,
+    debtToEquityLimit: 1.5,
+  }
+
+  // --- Mutaciones de Transacciones ---
+  const addTransactionMutation = useMutation({
+    mutationFn: (tx) => apiService.addTransaction(tx),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+      queryClient.invalidateQueries({ queryKey: ['portfolioHistory'] })
+      setShowAdd(false)
+      setForm({ ticker: 'GOOGL', type: 'BUY', shares: '', avgPrice: '', broker: 'Trade Republic', notes: '' })
+    }
+  })
+
+  const deletePositionMutation = useMutation({
+    mutationFn: (ticker) => apiService.deletePosition(ticker),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+      queryClient.invalidateQueries({ queryKey: ['portfolioHistory'] })
+    }
+  })
+
+  // --- Estado Local ---
   const [editingId, setEditingId] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({ ticker: 'GOOGL', shares: '', avgPrice: '', broker: 'Trade Republic', notes: '' })
+  const [showHistory, setShowHistory] = useState(false)
+  const [form, setForm] = useState({ ticker: 'GOOGL', type: 'BUY', shares: '', avgPrice: '', broker: 'Trade Republic', notes: '' })
   const [chartType, setChartType] = useState('asset')
   const [activeTool, setActiveTool] = useState('dca')
 
+  // UI local para objetivos de rebalanceo
   const TARGETS_KEY = 'investment_portfolio_targets'
-  
   const [targets, setTargets] = useState(() => {
     try {
       const saved = localStorage.getItem(TARGETS_KEY)
@@ -106,8 +97,11 @@ export default function Portfolio() {
   
   const [editingTargets, setEditingTargets] = useState(false)
   const [targetInputs, setTargetInputs] = useState({})
-  
   const [sandbox, setSandbox] = useState({ ticker: '', shares: '', price: '' })
+
+  // Carga de Cotizaciones en tiempo real enriquecidas
+  const customTickers = positions.map((p) => p.ticker)
+  const { data: quotes } = useQuotes(customTickers)
 
   // Inicializar ticker del sandbox
   useEffect(() => {
@@ -138,93 +132,54 @@ export default function Portfolio() {
     const sShares = parseFloat(sandbox.shares)
     const sPrice = parseFloat(sandbox.price)
     
-    if (sandboxResults.hasPosition) {
-      // Actualizar posición existente
-      setPositions(prev => prev.map(pos => {
-        if (pos.ticker === sandbox.ticker) {
-          return {
-            ...pos,
-            shares: pos.shares + sShares,
-            avgPrice: sandboxResults.newAvgPrice,
-            notes: pos.notes ? `${pos.notes} | DCA: +${sShares} @ ${fmt.currency(sPrice)}` : `DCA: +${sShares} @ ${fmt.currency(sPrice)}`
-          }
-        }
-        return pos
-      }))
-    } else {
-      // Crear nueva posición
-      const newPos = {
-        id: Date.now(),
-        ticker: sandbox.ticker,
-        shares: sShares,
-        avgPrice: sPrice,
-        broker: 'Trade Republic',
-        notes: `Simulación ejecutada: ${sShares} acciones @ ${fmt.currency(sPrice)}`,
-        addedAt: new Date().toISOString().split('T')[0]
-      }
-      setPositions(prev => [...prev, newPos])
-    }
-    
+    addTransactionMutation.mutate({
+      ticker: sandbox.ticker,
+      type: 'BUY',
+      shares: sShares,
+      price: sPrice,
+      broker: 'Trade Republic',
+      notes: `Compra simulada DCA: +${sShares} @ ${fmt.currency(sPrice)}`
+    })
+
     // Limpiar inputs
     setSandbox(prev => ({ ...prev, shares: '', price: '' }))
   }
 
-  useEffect(() => { savePositions(positions) }, [positions])
-
-  function addPosition() {
+  function handleAddTransaction() {
     const tickerUpper = (form.ticker || '').trim().toUpperCase()
     if (!tickerUpper || !form.shares || !form.avgPrice) return
-    const pos = {
-      id: Date.now(),
+    
+    addTransactionMutation.mutate({
       ticker: tickerUpper,
+      type: form.type,
       shares: parseFloat(form.shares),
-      avgPrice: parseFloat(form.avgPrice),
+      price: parseFloat(form.avgPrice),
       broker: form.broker.trim() || 'Desconocido',
       notes: form.notes,
-      addedAt: new Date().toISOString().split('T')[0],
+    })
+  }
+
+  function removePosition(ticker) {
+    if (window.confirm(`¿Estás seguro de que quieres eliminar la posición en ${ticker} por completo? Se registrará una venta en el historial.`)) {
+      deletePositionMutation.mutate(ticker)
     }
-    setPositions((prev) => [...prev, pos])
-    setForm({ ticker: 'GOOGL', shares: '', avgPrice: '', broker: 'Trade Republic', notes: '' })
-    setShowAdd(false)
   }
 
-  function removePosition(id) {
-    setPositions((prev) => prev.filter((p) => p.id !== id))
-  }
-
-  // Portfolio totals
-  const totals = positions.reduce((acc, pos) => {
-    const q = quotes?.[pos.ticker]
-    const currentPrice = q?.price || pos.avgPrice
-    const invested = pos.shares * pos.avgPrice
-    const currentValue = pos.shares * currentPrice
-    const pnl = currentValue - invested
-    const pnlPct = (pnl / invested) * 100
-    acc.invested += invested
-    acc.currentValue += currentValue
-    acc.pnl += pnl
-    return acc
-  }, { invested: 0, currentValue: 0, pnl: 0 })
-
-  const totalPnlPct = totals.invested ? (totals.pnl / totals.invested) * 100 : 0
-
+  // --- Datos y Visualizaciones ---
   const chartData = positions.map((pos) => {
     const company = COMPANIES[pos.ticker] || {
-      name: pos.ticker,
-      fullName: pos.ticker,
+      name: pos.name || pos.ticker,
+      fullName: pos.name || pos.ticker,
       ticker: pos.ticker,
-      color: '#64748b',
-      logo: pos.ticker.charAt(0).toUpperCase(),
-      sector: 'Otros / Personalizado',
+      color: pos.color || '#64748b',
+      logo: pos.logo || pos.ticker.charAt(0).toUpperCase(),
+      sector: pos.sector || 'Otros / Personalizado',
     }
-    const q = quotes?.[pos.ticker]
-    const currentPrice = q?.price || pos.avgPrice
-    const currentValue = pos.shares * currentPrice
     return {
       ticker: pos.ticker,
       name: company.name,
       sector: company.sector,
-      value: currentValue,
+      value: pos.currentValue,
       color: company.color || '#64748b',
     }
   })
@@ -242,15 +197,10 @@ export default function Portfolio() {
   })
   const sectorData = Object.values(sectorDataMap)
 
-  // Calculate weighted quality score
+  // Calidad ponderada (Calculada usando la calidad devuelta por el servidor)
   let totalScoreValue = 0
   positions.forEach((pos) => {
-    const company = COMPANIES[pos.ticker]
-    const q = quotes?.[pos.ticker]
-    const currentPrice = q?.price || pos.avgPrice
-    const currentValue = pos.shares * currentPrice
-    const score = getCompanyQualityScore(pos.ticker, company, quotes)
-    totalScoreValue += score * currentValue
+    totalScoreValue += (pos.qualityScore || 0) * pos.currentValue
   })
   const portfolioQualityScore = totals.currentValue ? (totalScoreValue / totals.currentValue) : 0
 
@@ -299,21 +249,32 @@ export default function Portfolio() {
     }
   })()
 
+  if (isLoadingPortfolio) {
+    return (
+      <div className="flex items-center justify-center h-full min-h-[400px]">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 border-t-2 border-blue-500 border-solid rounded-full animate-spin mx-auto"></div>
+          <p className="text-slate-400 text-xs font-semibold">Cargando portafolio del servidor...</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="lg:h-[calc(100vh-140px)] lg:flex lg:flex-col lg:overflow-hidden space-y-4">
       {/* Summary */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 flex-shrink-0">
-        <SummaryCard label="Capital invertido" value={fmt.currency(totals.invested)} />
-        <SummaryCard label="Valor actual" value={fmt.currency(totals.currentValue)} />
+        <SummaryCard label="Capital invertido" value={fmt.currency(totals.costValue || 0)} />
+        <SummaryCard label="Valor actual" value={fmt.currency(totals.currentValue || 0)} />
         <SummaryCard
           label="P&L total"
-          value={fmt.currency(totals.pnl)}
-          positive={totals.pnl >= 0}
+          value={fmt.currency(totals.totalGain || 0)}
+          positive={(totals.totalGain || 0) >= 0}
         />
         <SummaryCard
           label="Rentabilidad"
-          value={fmt.percent(totalPnlPct)}
-          positive={totalPnlPct >= 0}
+          value={fmt.percent(totals.totalGainPercent || 0)}
+          positive={(totals.totalGainPercent || 0) >= 0}
         />
         <SummaryCard
           label="Calidad de Cartera"
@@ -326,12 +287,38 @@ export default function Portfolio() {
         />
       </div>
 
-      {/* Add position form modal overlay */}
+      {/* Add/Edit transaction form modal */}
       {showAdd && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-xl p-5 w-full max-w-lg shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <h3 className="text-sm font-semibold text-white">Añadir posición</h3>
+            <h3 className="text-sm font-semibold text-white">Registrar Transacción / Posición</h3>
+            
             <div className="grid grid-cols-2 gap-4">
+              {/* Operation type tab switcher */}
+              <div className="col-span-2 space-y-1">
+                <label className="text-xs text-slate-400 mb-1 block">Tipo de Operación</label>
+                <div className="grid grid-cols-3 gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                  {['BUY', 'SELL', 'ADJUST'].map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setForm({ ...form, type: t })}
+                      className={`py-1 text-xs font-semibold rounded-md transition-all ${
+                        form.type === t
+                          ? t === 'BUY'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : t === 'SELL'
+                            ? 'bg-red-650 text-white shadow-sm'
+                            : 'bg-amber-650 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-slate-300 hover:bg-slate-900'
+                      }`}
+                    >
+                      {t === 'BUY' ? 'Compra' : t === 'SELL' ? 'Venta' : 'Ajustar'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label className="text-xs text-slate-400 mb-1 block">Empresa (Ticker)</label>
                 <input
@@ -348,6 +335,7 @@ export default function Portfolio() {
                   ))}
                 </datalist>
               </div>
+
               <div>
                 <label className="text-xs text-slate-400 mb-1 block">Broker</label>
                 <input
@@ -367,6 +355,7 @@ export default function Portfolio() {
                   <option value="Revolut" />
                 </datalist>
               </div>
+
               <div>
                 <label className="text-xs text-slate-400 mb-1 block">Número de acciones</label>
                 <input
@@ -376,11 +365,14 @@ export default function Portfolio() {
                   value={form.shares}
                   onChange={(e) => setForm({ ...form, shares: e.target.value })}
                   placeholder="10"
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 placeholder-slate-600"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 placeholder-slate-600 font-semibold"
                 />
               </div>
+
               <div>
-                <label className="text-xs text-slate-400 mb-1 block">Precio medio de compra ($)</label>
+                <label className="text-xs text-slate-400 mb-1 block">
+                  {form.type === 'BUY' ? 'Precio de compra ($)' : form.type === 'SELL' ? 'Precio de venta ($)' : 'Precio medio ($)'}
+                </label>
                 <input
                   type="number"
                   min="0"
@@ -388,26 +380,36 @@ export default function Portfolio() {
                   value={form.avgPrice}
                   onChange={(e) => setForm({ ...form, avgPrice: e.target.value })}
                   placeholder="150.00"
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 placeholder-slate-600"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 placeholder-slate-600 font-semibold"
                 />
               </div>
+
               <div className="col-span-2">
                 <label className="text-xs text-slate-400 mb-1 block">Notas (opcional)</label>
                 <input
                   type="text"
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  placeholder="Compra DCA, acciones fraccionadas, etc."
+                  placeholder="Compra DCA, dividendos reinvertidos, etc."
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 placeholder-slate-600"
                 />
               </div>
             </div>
+
             <div className="flex gap-3 mt-4">
               <button
-                onClick={addPosition}
-                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm px-4 py-2 rounded-lg transition-colors"
+                onClick={handleAddTransaction}
+                disabled={addTransactionMutation.isPending}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800/50 text-white text-sm px-4 py-2 rounded-lg transition-colors font-semibold"
               >
-                <Save size={14} /> Guardar posición
+                <Save size={14} /> 
+                {addTransactionMutation.isPending 
+                  ? 'Guardando...' 
+                  : form.type === 'BUY' 
+                    ? 'Guardar Compra' 
+                    : form.type === 'SELL' 
+                      ? 'Guardar Venta' 
+                      : 'Guardar Ajuste'}
               </button>
               <button
                 onClick={() => setShowAdd(false)}
@@ -616,10 +618,11 @@ export default function Portfolio() {
                       </div>
                       <button
                         onClick={applySandboxPurchase}
+                        disabled={addTransactionMutation.isPending}
                         className="w-full mt-1 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1"
                       >
                         <Plus size={12} />
-                        {sandboxResults.hasPosition ? 'Aplicar Compra' : 'Registrar Posición'}
+                        {addTransactionMutation.isPending ? 'Procesando...' : sandboxResults.hasPosition ? 'Aplicar Compra Real' : 'Registrar Posición'}
                       </button>
                     </div>
                   ) : (
@@ -681,9 +684,8 @@ export default function Portfolio() {
                         </div>
                       ) : (
                         positions.map((pos) => {
-                          const q = quotes?.[pos.ticker]
-                          const currentPrice = q?.price || pos.avgPrice
-                          const currentValue = pos.shares * currentPrice
+                          const currentPrice = pos.currentPrice || pos.avgPrice
+                          const currentValue = pos.currentValue
                           const actualWeight = totals.currentValue ? (currentValue / totals.currentValue) * 100 : 0
                           const targetWeight = targets[pos.ticker] || 0
                           const valueDifference = (targetWeight / 100) * totals.currentValue - currentValue
@@ -728,9 +730,9 @@ export default function Portfolio() {
             </div>
             <button
               onClick={() => setShowAdd(true)}
-              className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs px-2.5 py-1 rounded-md transition-colors"
+              className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs px-2.5 py-1 rounded-md transition-colors font-semibold"
             >
-              <Plus size={12} /> Añadir
+              <Plus size={12} /> Registrar Operación
             </button>
           </div>
 
@@ -739,7 +741,7 @@ export default function Portfolio() {
               <div className="py-12 text-center h-full flex flex-col justify-center items-center">
                 <Briefcase size={32} className="text-slate-800 mb-2" />
                 <p className="text-slate-500 text-sm">No tienes posiciones registradas</p>
-                <p className="text-slate-700 text-xs mt-1">Haz clic en "Añadir" para registrar tu primera posición</p>
+                <p className="text-slate-700 text-xs mt-1">Haz clic en "Registrar Operación" para guardar tu primera inversión</p>
               </div>
             ) : (
               <table className="min-w-[1100px] w-full text-xs">
@@ -753,45 +755,38 @@ export default function Portfolio() {
                     <th className="text-right px-3 py-2.5 font-medium">Valor</th>
                     <th className="text-right px-3 py-2.5 font-medium">P&L</th>
                     <th className="text-right px-3 py-2.5 font-medium">%</th>
-                    <th className="text-right px-3 py-2.5 font-medium">Val. Int.</th>
-                    <th className="text-right px-3 py-2.5 font-medium">Descuento</th>
-                    <th className="text-center px-3 py-2.5 font-medium">Acción DCA</th>
+                    <th className="text-right px-3 py-2.5 font-medium">Val. Int. (DCF)</th>
+                    <th className="text-right px-3 py-2.5 font-medium">Margen Seg.</th>
+                    <th className="text-center px-3 py-2.5 font-medium">Recomendación</th>
+                    <th className="text-center px-3 py-2.5 font-medium">Calidad</th>
                     <th className="text-center px-3 py-2.5 font-medium">Broker</th>
                     <th className="px-3 py-2.5" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-850">
                   {positions.map((pos) => {
-                    const company = COMPANIES[pos.ticker] || {
-                      name: pos.ticker,
-                      fullName: pos.ticker,
-                      ticker: pos.ticker,
-                      color: '#475569',
-                      logo: pos.ticker.charAt(0).toUpperCase(),
-                    }
-                    const q = quotes?.[pos.ticker]
-                    const currentPrice = q?.price || pos.avgPrice
-                    const invested = pos.shares * pos.avgPrice
-                    const currentValue = pos.shares * currentPrice
-                    const pnl = currentValue - invested
-                    const pnlPct = (pnl / invested) * 100
+                    const currentPrice = pos.currentPrice || pos.avgPrice
+                    const invested = pos.costValue
+                    const currentValue = pos.currentValue
+                    const pnl = pos.gain
+                    const pnlPct = pos.gainPercent
                     const isPos = pnl >= 0
 
-                    const hasDcf = !!company.dcf
-                    const dcf = hasDcf ? calculateAllScenarios(company, currentPrice) : null
+                    const dcf = pos.dcf
+                    const hasDcf = !!dcf
                     const intrinsicValue = dcf?.base?.intrinsicValue
                     const mos = dcf?.base?.marginOfSafety
 
-                    // Sugerencias de acción inteligentes basadas en el margen de seguridad
+                    // Sugerencias de acción inteligentes basadas en el margen de seguridad devuelto por el servidor
                     let suggestion = { label: 'Sin Modelo', colorClass: 'text-slate-500 bg-slate-800/40 border border-slate-700/30' }
                     if (hasDcf && mos != null) {
-                      if (mos >= 20) {
+                      if (mos >= activeRules.minMarginOfSafetyForBuy) {
                         if (pos.avgPrice > currentPrice) {
                           suggestion = { label: 'Promediar Abajo (DCA)', colorClass: 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 font-semibold' }
                         } else {
                           suggestion = { label: 'Infravalorada (Añadir)', colorClass: 'text-blue-400 bg-blue-500/10 border border-blue-500/20' }
                         }
-                      } else if (mos < -20) {
+                      } else if (mos <= activeRules.maxMarginOfSafetyForSell) {
                         suggestion = { label: 'Sobrevalorada (Reducir)', colorClass: 'text-red-400 bg-red-500/10 border border-red-500/20 font-medium' }
                       } else {
                         suggestion = { label: 'Neutral (Mantener)', colorClass: 'text-slate-400 bg-slate-800/50 border border-slate-700/50' }
@@ -804,13 +799,13 @@ export default function Portfolio() {
                           <div className="flex items-center gap-2">
                             <div
                               className="w-6 h-6 rounded-md flex items-center justify-center font-bold text-[10px] flex-shrink-0"
-                              style={{ backgroundColor: company.color + '22', color: company.color }}
+                              style={{ backgroundColor: pos.color + '22', color: pos.color }}
                             >
-                              {company.logo}
+                              {pos.logo || pos.ticker.charAt(0)}
                             </div>
                             <div className="min-w-0">
-                              <p className="text-white font-medium truncate" title={pos.ticker}>{pos.ticker}</p>
-                              {pos.notes && <p className="text-[9px] text-slate-600 truncate max-w-[100px]" title={pos.notes}>{pos.notes}</p>}
+                              <p className="text-white font-semibold truncate" title={pos.name}>{pos.ticker}</p>
+                              {pos.notes && <p className="text-[9px] text-slate-500 truncate max-w-[100px]" title={pos.notes}>{pos.notes}</p>}
                             </div>
                           </div>
                         </td>
@@ -820,32 +815,41 @@ export default function Portfolio() {
                         <td className="px-3 py-2.5 text-right text-slate-300 tabular-nums">
                           {fmt.currency(pos.avgPrice)}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-white tabular-nums font-medium">
+                        <td className="px-3 py-2.5 text-right text-white tabular-nums font-semibold">
                           {fmt.currency(currentPrice)}
                         </td>
                         <td className="px-3 py-2.5 text-right text-slate-400 tabular-nums">
                           {fmt.currency(invested)}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-white tabular-nums font-medium">
+                        <td className="px-3 py-2.5 text-right text-white tabular-nums font-semibold">
                           {fmt.currency(currentValue)}
                         </td>
                         <td className={`px-3 py-2.5 text-right tabular-nums font-medium ${isPos ? 'text-emerald-400' : 'text-red-400'}`}>
                           {isPos ? '+' : ''}{fmt.currency(pnl)}
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <span className={`text-[10px] tabular-nums px-1.5 py-0.5 rounded-md ${changeBg(pnlPct)}`}>
+                          <span className={`text-[10px] tabular-nums px-1.5 py-0.5 rounded-md font-semibold ${changeBg(pnlPct)}`}>
                             {fmt.percent(pnlPct)}
                           </span>
                         </td>
                         <td className="px-3 py-2.5 text-right text-slate-300 tabular-nums font-medium">
-                          {hasDcf ? fmt.currency(intrinsicValue) : '—'}
+                          {hasDcf && intrinsicValue ? fmt.currency(intrinsicValue) : '—'}
                         </td>
-                        <td className={`px-3 py-2.5 text-right tabular-nums font-semibold ${hasDcf ? (mos >= 0 ? 'text-emerald-400' : 'text-red-400') : 'text-slate-500'}`}>
+                        <td className={`px-3 py-2.5 text-right tabular-nums font-semibold ${hasDcf && mos != null ? (mos >= 0 ? 'text-emerald-400' : 'text-red-400') : 'text-slate-500'}`}>
                           {hasDcf && mos != null ? `${mos >= 0 ? '+' : ''}${mos.toFixed(1)}%` : '—'}
                         </td>
                         <td className="px-3 py-2.5 text-center">
-                          <span className={`text-[9px] px-2 py-0.5 rounded-md whitespace-nowrap ${suggestion.colorClass}`}>
+                          <span className={`text-[9px] px-2 py-0.5 rounded-md whitespace-nowrap inline-block ${suggestion.colorClass}`}>
                             {suggestion.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-bold">
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded ${
+                            pos.qualityScore >= 80 ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' :
+                            pos.qualityScore >= 60 ? 'text-blue-400 bg-blue-500/10 border border-blue-500/20' :
+                            'text-amber-400 bg-amber-500/10 border border-amber-500/20'
+                          }`}>
+                            {pos.qualityScore ?? '—'}/100
                           </span>
                         </td>
                         <td className="px-3 py-2.5 text-center">
@@ -858,7 +862,7 @@ export default function Portfolio() {
                               return <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-medium">T212</span>
                             }
                             return (
-                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-medium truncate inline-block max-w-[65px]" title={pos.broker}>
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-850 text-slate-400 border border-slate-700 font-medium truncate inline-block max-w-[65px]" title={pos.broker}>
                                 {pos.broker}
                               </span>
                             )
@@ -866,8 +870,9 @@ export default function Portfolio() {
                         </td>
                         <td className="px-3 py-2.5 text-center">
                           <button
-                            onClick={() => removePosition(pos.id)}
-                            className="p-0.5 text-slate-600 hover:text-red-400 transition-colors rounded"
+                            onClick={() => removePosition(pos.ticker)}
+                            disabled={deletePositionMutation.isPending}
+                            className="p-0.5 text-slate-600 hover:text-red-400 transition-colors rounded disabled:opacity-50"
                           >
                             <Trash2 size={12} />
                           </button>
@@ -891,14 +896,14 @@ export default function Portfolio() {
                 </div>
                 <div>
                   <span className="text-slate-500 mr-1.5 font-normal">P&L:</span>
-                  <span className={`font-bold ${totals.pnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {totals.pnl >= 0 ? '+' : ''}{fmt.currency(totals.pnl)}
+                  <span className={`font-bold ${totals.totalGain >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {totals.totalGain >= 0 ? '+' : ''}{fmt.currency(totals.totalGain)}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-500 mr-1.5 font-normal">P&L %:</span>
-                  <span className={`font-bold ${totalPnlPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {fmt.percent(totalPnlPct)}
+                  <span className={`font-bold ${totals.totalGainPercent >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {fmt.percent(totals.totalGainPercent)}
                   </span>
                 </div>
               </div>
@@ -907,8 +912,99 @@ export default function Portfolio() {
         </div>
       </div>
 
+      {/* Collapsible History Panel */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col flex-shrink-0">
+        <button
+          onClick={() => setShowHistory(!showHistory)}
+          className="w-full flex items-center justify-between px-5 py-3 hover:bg-slate-850/50 transition-colors text-left"
+        >
+          <div className="flex items-center gap-2 text-slate-400">
+            <History size={15} />
+            <span className="text-xs font-semibold text-white">Ver Historial de Transacciones y Cambios</span>
+            {historyData?.length > 0 && (
+              <span className="bg-slate-950 text-slate-400 text-[9px] px-2 py-0.5 rounded-full font-bold border border-slate-850">
+                {historyData.length}
+              </span>
+            )}
+          </div>
+          <div>
+            {showHistory ? <ChevronUp size={16} className="text-slate-400" /> : <ChevronDown size={16} className="text-slate-400" />}
+          </div>
+        </button>
+
+        {showHistory && (
+          <div className="border-t border-slate-800 max-h-[220px] overflow-auto custom-scrollbar">
+            {isLoadingHistory ? (
+              <div className="p-8 text-center text-slate-500 text-xs">Cargando historial de cambios...</div>
+            ) : !historyData || historyData.length === 0 ? (
+              <div className="p-8 text-center text-slate-500 text-xs">No hay transacciones registradas en la base de datos.</div>
+            ) : (
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="sticky top-0 bg-slate-900 border-b border-slate-800 text-[9px] text-slate-500 uppercase tracking-wider">
+                  <tr>
+                    <th className="px-4 py-2 font-medium">Fecha</th>
+                    <th className="px-3 py-2 font-medium">Ticker</th>
+                    <th className="px-3 py-2 font-medium text-center">Operación</th>
+                    <th className="px-3 py-2 font-medium text-right">Acciones</th>
+                    <th className="px-3 py-2 font-medium text-right">Precio</th>
+                    <th className="px-3 py-2 font-medium text-right">Total</th>
+                    <th className="px-3 py-2 font-medium">Broker</th>
+                    <th className="px-4 py-2 font-medium">Notas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-850">
+                  {historyData.map((tx) => {
+                    const totalCost = tx.shares * tx.price
+                    let badgeClass = ''
+                    let typeLabel = ''
+                    if (tx.type === 'BUY') {
+                      badgeClass = 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                      typeLabel = 'Compra'
+                    } else if (tx.type === 'SELL') {
+                      badgeClass = 'bg-red-500/10 text-red-400 border border-red-500/20'
+                      typeLabel = 'Venta'
+                    } else if (tx.type === 'ADJUST') {
+                      badgeClass = 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                      typeLabel = 'Ajuste'
+                    } else {
+                      badgeClass = 'bg-slate-800 text-slate-400 border border-slate-700'
+                      typeLabel = tx.type
+                    }
+
+                    return (
+                      <tr key={tx.id} className="hover:bg-slate-800/10 text-[11px] transition-colors">
+                        <td className="px-4 py-2 text-slate-500 whitespace-nowrap">
+                          {new Date(tx.date).toLocaleString('es-ES', { 
+                            day: '2-digit', 
+                            month: '2-digit', 
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-white">{tx.ticker}</td>
+                        <td className="px-3 py-2 text-center">
+                          <span className={`px-2 py-0.5 rounded text-[9px] font-semibold inline-block ${badgeClass}`}>
+                            {typeLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right font-medium tabular-nums">{tx.shares.toFixed(3)}</td>
+                        <td className="px-3 py-2 text-right font-medium tabular-nums">{fmt.currency(tx.price)}</td>
+                        <td className="px-3 py-2 text-right font-semibold text-white tabular-nums">{fmt.currency(totalCost)}</td>
+                        <td className="px-3 py-2 text-slate-400 whitespace-nowrap truncate max-w-[80px]" title={tx.broker}>{tx.broker}</td>
+                        <td className="px-4 py-2 text-slate-500 truncate max-w-[180px]" title={tx.notes}>{tx.notes}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </div>
+
       <p className="text-[10px] text-slate-700 text-center flex-shrink-0 py-1">
-        Las posiciones se guardan localmente en tu navegador. Los precios actuales requieren la API FMP configurada.
+        Las posiciones y transacciones están guardadas de forma segura en la base de datos local SQLite del Backend.
       </p>
     </div>
   )

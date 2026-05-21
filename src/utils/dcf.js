@@ -1,3 +1,5 @@
+import { getRulesConfig } from './rulesEngine'
+
 // Motor de cálculo DCF (Discounted Cash Flow) a 5 años con 3 escenarios
 
 /**
@@ -65,7 +67,7 @@ export function calculateDCF(company, scenario) {
 /**
  * Calcula los 3 escenarios y el margen de seguridad vs precio actual
  */
-export function calculateAllScenarios(company, currentPrice) {
+export function calculateAllScenarios(company, currentPrice, config) {
   const bear = calculateDCF(company, 'bear')
   const base = calculateDCF(company, 'base')
   const bull = calculateDCF(company, 'bull')
@@ -79,18 +81,36 @@ export function calculateAllScenarios(company, currentPrice) {
     bull: { ...bull, marginOfSafety: marginOfSafety(bull) },
     currentPrice,
     // Recomendación basada en el escenario base
-    recommendation: getRecommendation(base.intrinsicValue, currentPrice),
+    recommendation: getRecommendation(base.intrinsicValue, currentPrice, config),
   }
 }
 
-function getRecommendation(intrinsicValue, currentPrice) {
+function getRecommendation(intrinsicValue, currentPrice, config) {
   if (!currentPrice) return null
   const margin = (intrinsicValue - currentPrice) / currentPrice
 
-  if (margin > 0.25) return { action: 'COMPRAR', color: 'emerald', detail: `Subvalorada un ${(margin * 100).toFixed(0)}% vs precio actual` }
-  if (margin > 0.05) return { action: 'ACUMULAR', color: 'blue', detail: `Ligero descuento del ${(margin * 100).toFixed(0)}%` }
-  if (margin > -0.10) return { action: 'MANTENER', color: 'yellow', detail: 'Cotizando cerca de valor razonable' }
-  if (margin > -0.25) return { action: 'REDUCIR', color: 'orange', detail: `Sobrevalorada un ${(Math.abs(margin) * 100).toFixed(0)}%` }
+  const activeConfig = config || getRulesConfig()
+  const buyThreshold = activeConfig.minMarginOfSafetyForBuy / 100
+  const sellThreshold = activeConfig.maxMarginOfSafetyForSell / 100
+
+  if (margin >= buyThreshold) {
+    return { action: 'COMPRAR', color: 'emerald', detail: `Subvalorada un ${(margin * 100).toFixed(0)}% vs precio actual` }
+  }
+  
+  const moderateDiscount = Math.max(0.05, buyThreshold / 3)
+  if (margin >= moderateDiscount) {
+    return { action: 'ACUMULAR', color: 'blue', detail: `Ligero descuento del ${(margin * 100).toFixed(0)}%` }
+  }
+  
+  if (margin >= sellThreshold) {
+    return { action: 'MANTENER', color: 'yellow', detail: 'Cotizando cerca de valor razonable' }
+  }
+  
+  const extremeOvervalue = sellThreshold - 0.10
+  if (margin >= extremeOvervalue) {
+    return { action: 'REDUCIR', color: 'orange', detail: `Sobrevalorada un ${(Math.abs(margin) * 100).toFixed(0)}%` }
+  }
+  
   return { action: 'VENDER', color: 'red', detail: `Muy sobrevalorada (${(Math.abs(margin) * 100).toFixed(0)}% sobre valor)` }
 }
 

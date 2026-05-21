@@ -1,5 +1,5 @@
 import { TrendingUp, TrendingDown, BarChart3, AlertCircle } from 'lucide-react'
-import { useQuotes } from '../hooks/useStockData'
+import { useQuotes, useApiStatus } from '../hooks/useStockData'
 import { StockCard } from '../components/dashboard/StockCard'
 import { SkeletonCard } from '../components/ui/LoadingSpinner'
 import { COMPANY_LIST } from '../data/companies'
@@ -8,8 +8,8 @@ import { calculateAllScenarios } from '../utils/dcf'
 
 export default function Dashboard() {
   const { data: quotes, isLoading, isError } = useQuotes()
-
-  const hasApiKey = !!import.meta.env.VITE_FMP_API_KEY
+  const { data: statusData } = useApiStatus()
+  const hasApiKey = statusData?.hasApiKey ?? false
 
   // Summary stats
   const gainers = COMPANY_LIST.filter((c) => (quotes?.[c.ticker]?.changePercent ?? 0) > 0).length
